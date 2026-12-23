@@ -1,0 +1,63 @@
+name: Build AI-UNK hub for Spaceship
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ai-unk-hub-spaceship-deploy
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Verify static site
+        run: |
+          test -f site/index.html
+          if find site -type f \( -name '.env*' -o -name '*.pem' -o -name '*.key' \) | grep -q .; then
+            echo 'Secret-like file found in site output' >&2
+            exit 1
+          fi
+
+      - name: Add Spaceship web server rules
+        run: |
+          cat > site/.htaccess <<'EOF'
+          Options -Indexes
+          RewriteEngine On
+
+          RewriteCond %{HTTPS} !=on
+          RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+          RewriteCond %{REQUEST_URI} !^/\.well-known/
+          RewriteRule (^|/)\. - [F,L]
+
+          <IfModule mod_headers.c>
+            Header set X-Content-Type-Options "nosniff"
+            Header set Referrer-Policy "strict-origin-when-cross-origin"
+            Header set X-Frame-Options "SAMEORIGIN"
+          </IfModule>
+          EOF
+
+      - name: Publish built output to deploy branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          cp -a site/. "$work/"
+          cd "$work"
+          git init -b deploy
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Deploy AI-UNK hub from ${GITHUB_SHA}"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force origin HEAD:deploy
